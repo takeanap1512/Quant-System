@@ -1,0 +1,102 @@
+# Production stack. Images are built by CI and pulled here; nothing is built on the server.
+#
+# Profiles let the same file serve both layouts:
+#   Single ARM64 VM (1 GiB + 2 GiB swap):  COMPOSE_PROFILES=edge,web
+#   Two small VMs (Azure free tier):       VM-A edge | VM-B web,monitoring
+#   Optional monitoring UIs (Kuma/Dozzle): add monitoring to COMPOSE_PROFILES
+#
+# Configuration comes from .env.prod next to this file (see docs/DEPLOY.md).
+# PostgreSQL is external (Azure Database for PostgreSQL), reached through DATABASE_URL.
+name: qts
+
+x-defaults: &defaults
+  restart: unless-stopped
+  env_file: .env.prod
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  caddy:
+    <<: *defaults
+    profiles: [edge]
+    image: caddy:2-alpine
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api: { condition: service_healthy }
+    mem_limit: 64m
+
+  api:
+    <<: *defaults
+    profiles: [edge]
+    image: ${IMAGE_PREFIX}/api:${IMAGE_TAG:-latest}
+    environment:
+      API_PORT: "4000"
+      REDIS_URL: redis://redis:6379
+      NODE_OPTIONS: --max-old-space-size=256
+    depends_on:
+      redis: { condition: service_healthy }
+    # Give in-flight fills time to commit before the engine stops.
+    stop_grace_period: 20s
+    mem_limit: 384m
+
+  worker:
+    <<: *defaults
+    profiles: [edge]
+    image: ${IMAGE_PREFIX}/worker:${IMAGE_TAG:-latest}
+    environment:
+      REDIS_URL: redis://redis:6379
+      NODE_OPTIONS: --max-old-space-size=96
+    depends_on:
+      redis: { condition: service_healthy }
+    mem_limit: 128m
+
+  redis:
+    <<: *defaults
+    profiles: [edge]
+    image: redis:7-alpine
+    # Holds only pub/sub traffic and short-lived rate-limit and replay keys: nothing to persist.
+    command: ["redis-server", "--maxmemory", "48mb", "--maxmemory-policy", "allkeys-lru", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    mem_limit: 64m
+
+  web:
+    <<: *defaults
+    profiles: [web]
+    image: ${IMAGE_PREFIX}/web:${IMAGE_TAG:-latest}
+    environment:
+      NODE_OPTIONS: --max-old-space-size=192
+    # On a single VM, Caddy reaches web over the Docker network; keep host bind loopback by default.
+    # On a two-VM setup, set WEB_BIND=0.0.0.0 in .env.prod and restrict port 3000 in the NSG.
+    ports: ["${WEB_BIND:-127.0.0.1}:3000:3000"]
+    mem_limit: 256m
+
+  uptime-kuma:
+    <<: *defaults
+    profiles: [monitoring]
+    image: louislam/uptime-kuma:1
+    # Reach it through an SSH tunnel; it is never exposed publicly.
+    ports: ["127.0.0.1:3001:3001"]
+    volumes: [kuma_data:/app/data]
+    mem_limit: 192m
+
+  dozzle:
+    <<: *defaults
+    profiles: [monitoring]
+    image: amir20/dozzle:latest
+    ports: ["127.0.0.1:8080:8080"]
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]
+    mem_limit: 64m
+
+volumes:
+  caddy_data:
+  caddy_config:
+  kuma_data:

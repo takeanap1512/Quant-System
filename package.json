@@ -1,0 +1,18 @@
+{
+  "name": "quant-trading-system",
+  "private": true,
+  "packageManager": "pnpm@12.3.4",
+  "scripts": {
+    "infra:up": "docker compose -f infra/docker-compose.yml up -d",
+    "infra:down": "docker compose -f infra/docker-compose.yml down",
+    "db:migrate": "pnpm --filter @qts/db migrate:dev",
+    "db:generate": "pnpm --filter @qts/db generate",
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "dev:api": "pnpm --filter @qts/api start:dev",
+    "db:local": "node infra/dev-postgres.mjs"
+  },
+  "devDependencies": {
+    "embedded-postgres": "16.16.0-beta.19"
+  }
+}

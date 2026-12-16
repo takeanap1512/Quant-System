@@ -1,0 +1,23 @@
+# DOMAIN and WEB_UPSTREAM come from .env.prod.
+# HTTPS certificates are issued and renewed automatically once DOMAIN points at this server.
+{$DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		Content-Security-Policy "frame-ancestors 'none'"
+		-Server
+	}
+
+	# REST API and the WebSocket endpoint go to the API; everything else is the web app.
+	@backend path /api/* /ws
+	handle @backend {
+		reverse_proxy api:4000
+	}
+
+	handle {
+		reverse_proxy {$WEB_UPSTREAM:web:3000}
+	}
+}

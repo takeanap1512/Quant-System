@@ -1,0 +1,270 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum WalletType {
+  SPOT
+  FUTURES
+}
+
+/// System-owned counterparties so every ledger transaction nets to zero per asset.
+enum SystemAccountType {
+  MINT
+  MARKET
+  FEE
+  FUNDING
+  INSURANCE
+}
+
+enum Bucket {
+  AVAILABLE
+  LOCKED
+}
+
+enum LedgerEntryType {
+  DEPOSIT
+  TRANSFER
+  ORDER_LOCK
+  ORDER_UNLOCK
+  TRADE_SETTLE
+  FEE
+  MARGIN
+  REALIZED_PNL
+  FUNDING
+  LIQUIDATION
+}
+
+enum Market {
+  SPOT
+  FUTURES
+}
+
+enum OrderSide {
+  BUY
+  SELL
+}
+
+enum OrderType {
+  LIMIT
+  MARKET
+}
+
+enum OrderStatus {
+  OPEN
+  PARTIALLY_FILLED
+  FILLED
+  CANCELED
+  REJECTED
+}
+
+enum ApiPermission {
+  READ
+  TRADE
+}
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String
+  createdAt    DateTime @default(now())
+
+  refreshTokens RefreshToken[]
+  apiKeys       ApiKey[]
+  accounts      Account[]
+  orders        Order[]
+  trades        Trade[]
+  positions     Position[]
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model ApiKey {
+  id          String          @id @default(uuid())
+  userId      String
+  label       String
+  publicKey   String          @unique
+  /// AES-256-GCM ciphertext. HMAC verification needs the plaintext secret, so it cannot be a one-way hash.
+  secretEnc   String
+  permissions ApiPermission[]
+  ipWhitelist String[]
+  lastUsedAt  DateTime?
+  revokedAt   DateTime?
+  createdAt   DateTime        @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Account {
+  id         String             @id @default(uuid())
+  userId     String?
+  systemType SystemAccountType?
+  walletType WalletType         @default(SPOT)
+  asset      String
+  available  Decimal            @default(0) @db.Decimal(28, 10)
+  locked     Decimal            @default(0) @db.Decimal(28, 10)
+  version    Int                @default(0)
+  createdAt  DateTime           @default(now())
+
+  user    User?         @relation(fields: [userId], references: [id])
+  entries LedgerEntry[]
+
+  @@unique([userId, walletType, asset])
+  @@unique([systemType, asset])
+}
+
+/// Append-only. UPDATE and DELETE are rejected by a database trigger.
+model LedgerEntry {
+  id            BigInt          @id @default(autoincrement())
+  transactionId String
+  accountId     String
+  bucket        Bucket
+  amount        Decimal         @db.Decimal(28, 10)
+  balanceAfter  Decimal         @db.Decimal(28, 10)
+  entryType     LedgerEntryType
+  referenceId   String?
+  createdAt     DateTime        @default(now())
+
+  account Account @relation(fields: [accountId], references: [id])
+
+  @@index([accountId, id])
+  @@index([transactionId])
+  @@index([referenceId])
+}
+
+model SymbolConfig {
+  id                    String  @id @default(uuid())
+  market                Market
+  symbol                String
+  baseAsset             String
+  quoteAsset            String
+  tickSize              Decimal @db.Decimal(28, 10)
+  stepSize              Decimal @db.Decimal(28, 10)
+  minNotional           Decimal @db.Decimal(28, 10)
+  makerFeeRate          Decimal @db.Decimal(10, 6)
+  takerFeeRate          Decimal @db.Decimal(10, 6)
+  /// Futures only.
+  maintenanceMarginRate Decimal @default(0) @db.Decimal(10, 6)
+  maxLeverage           Int     @default(1)
+  enabled               Boolean @default(true)
+
+  @@unique([market, symbol])
+}
+
+model Order {
+  id             String      @id @default(uuid())
+  clientOrderId  String
+  userId         String
+  market         Market
+  symbol         String
+  side           OrderSide
+  type           OrderType
+  price          Decimal?    @db.Decimal(28, 10)
+  quantity       Decimal     @db.Decimal(28, 10)
+  filledQuantity Decimal     @default(0) @db.Decimal(28, 10)
+  avgFillPrice   Decimal?    @db.Decimal(28, 10)
+  /// Amount moved to LOCKED when the order was placed, in lockedAsset.
+  lockedAmount   Decimal     @default(0) @db.Decimal(28, 10)
+  lockedAsset    String?
+  reduceOnly     Boolean     @default(false)
+  leverage       Int?
+  status         OrderStatus @default(OPEN)
+  rejectReason   String?
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+
+  user   User    @relation(fields: [userId], references: [id])
+  trades Trade[]
+
+  @@unique([userId, clientOrderId])
+  @@index([status, market, symbol])
+  @@index([userId, createdAt])
+}
+
+model Trade {
+  id          String    @id @default(uuid())
+  orderId     String
+  userId      String
+  market      Market
+  symbol      String
+  side        OrderSide
+  price       Decimal   @db.Decimal(28, 10)
+  quantity    Decimal   @db.Decimal(28, 10)
+  fee         Decimal   @db.Decimal(28, 10)
+  feeAsset    String
+  isMaker     Boolean
+  realizedPnl Decimal   @default(0) @db.Decimal(28, 10)
+  executedAt  DateTime  @default(now())
+
+  order Order @relation(fields: [orderId], references: [id])
+  user  User  @relation(fields: [userId], references: [id])
+
+  @@index([userId, executedAt])
+  @@index([orderId])
+}
+
+/// One-way mode, isolated margin: at most one position per user and symbol.
+model Position {
+  id               String   @id @default(uuid())
+  userId           String
+  symbol           String
+  /// Signed: positive is long, negative is short, zero is flat.
+  quantity         Decimal  @default(0) @db.Decimal(28, 10)
+  entryPrice       Decimal  @default(0) @db.Decimal(28, 10)
+  leverage         Int      @default(10)
+  margin           Decimal  @default(0) @db.Decimal(28, 10)
+  liquidationPrice Decimal? @db.Decimal(28, 10)
+  realizedPnl      Decimal  @default(0) @db.Decimal(28, 10)
+  version          Int      @default(0)
+  updatedAt        DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@unique([userId, symbol])
+}
+
+model FundingPayment {
+  id          String   @id @default(uuid())
+  userId      String
+  symbol      String
+  fundingRate Decimal  @db.Decimal(18, 10)
+  markPrice   Decimal  @db.Decimal(28, 10)
+  quantity    Decimal  @db.Decimal(28, 10)
+  /// Positive means the user received funding.
+  amount      Decimal  @db.Decimal(28, 10)
+  fundingTime DateTime
+  createdAt   DateTime @default(now())
+
+  @@unique([userId, symbol, fundingTime])
+}
+
+model Liquidation {
+  id          String   @id @default(uuid())
+  userId      String
+  symbol      String
+  quantity    Decimal  @db.Decimal(28, 10)
+  entryPrice  Decimal  @db.Decimal(28, 10)
+  markPrice   Decimal  @db.Decimal(28, 10)
+  marginLost  Decimal  @db.Decimal(28, 10)
+  toInsurance Decimal  @db.Decimal(28, 10)
+  createdAt   DateTime @default(now())
+
+  @@index([userId, createdAt])
+}
