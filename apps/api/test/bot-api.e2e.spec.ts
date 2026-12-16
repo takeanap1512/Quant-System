@@ -127,13 +127,17 @@ describe('Public bot API: HMAC auth, permissions, rate limit, WebSocket (e2e)', 
 
   it('limits order requests to 20 per second per user', async () => {
     await new Promise((resolve) => setTimeout(resolve, 1_100)); // let earlier tests' tokens refill
+    const startedAt = Date.now();
     const responses = await Promise.all(Array.from({ length: 40 }, () => signed(tradeKey, 'post', '/api/orders', limitBuy())));
+    const elapsedSec = (Date.now() - startedAt) / 1_000;
     const statuses = responses.map((r) => r.status);
     const accepted = statuses.filter((s) => s === 200).length;
+    const maxAllowed = 20 + Math.ceil(elapsedSec * 20) + 2;
 
     expect(statuses.every((s) => s === 200 || s === 429)).toBe(true);
     expect(accepted).toBeGreaterThanOrEqual(20);
-    expect(accepted).toBeLessThanOrEqual(24); // 20 burst plus whatever refilled while the batch was in flight
+    expect(accepted).toBeLessThanOrEqual(maxAllowed); // 20 burst plus tokens refilled while the batch was in flight
+    expect(statuses.filter((s) => s === 429).length).toBeGreaterThan(0);
     expect(responses.find((r) => r.status === 429)!.body.code).toBe('RATE_LIMITED');
 
     // Reads are not throttled by the order limit.
