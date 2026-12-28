@@ -97,9 +97,10 @@ jobs:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
           key: ${{ secrets.DEPLOY_SSH_KEY }}
-          script_stop: true
           script: |
+            set -eu
             cd /opt/qts/infra
+            export IMAGE_PREFIX="$(echo 'ghcr.io/${{ github.repository }}' | tr '[:upper:]' '[:lower:]')"
             export IMAGE_TAG=${{ github.sha }}
             docker compose -f docker-compose.prod.yml --env-file .env.prod pull
             # Migrations run before the new code starts. They must stay backward compatible
@@ -110,6 +111,6 @@ jobs:
             # Second VM (web profile), reached over the private network from the first one.
             if [ -n "${{ secrets.WEB_HOST_PRIVATE }}" ]; then
               ssh -o StrictHostKeyChecking=accept-new ${{ secrets.DEPLOY_USER }}@${{ secrets.WEB_HOST_PRIVATE }} \
-                "cd /opt/qts/infra && IMAGE_TAG=${{ github.sha }} docker compose -f docker-compose.prod.yml --env-file .env.prod pull && IMAGE_TAG=${{ github.sha }} docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --wait --remove-orphans"
+                "cd /opt/qts/infra && IMAGE_PREFIX=${IMAGE_PREFIX} IMAGE_TAG=${{ github.sha }} docker compose -f docker-compose.prod.yml --env-file .env.prod pull && IMAGE_PREFIX=${IMAGE_PREFIX} IMAGE_TAG=${{ github.sha }} docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --wait --remove-orphans"
             fi
             docker image prune -f
