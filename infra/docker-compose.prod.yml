@@ -5,7 +5,7 @@
 #   Two small VMs (Azure free tier):       VM-A edge | VM-B web,monitoring
 #   Optional monitoring UIs (Kuma/Dozzle): add monitoring to COMPOSE_PROFILES
 #
-# Configuration comes from .env.prod next to this file (see docs/DEPLOY.md).
+# Configuration comes from .env.prod next to this file (see README.md).
 # PostgreSQL is external (Azure Database for PostgreSQL), reached through DATABASE_URL.
 name: qts
 
